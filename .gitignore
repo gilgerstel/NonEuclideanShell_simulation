@@ -3,3 +3,8 @@ __pycache__/
 baseline_output/
 cylinder_output/
 optimizer_output/
+.DS_Store
+classical_ab_output/
+incompatible_ab_output/
+thickness_sweep_output/
+thin_cylinder_seed_output/

@@ -518,6 +518,25 @@ int main() {
 	
 	/* set paramters of optimizer */
 	gsl_multimin_fdfminimizer_set(optimizer, &my_func, IC, 0.01, 1e-6);	
+	/* Relative convergence criterion.
+	Using a fixed absolute gradient tolerance is inappropriate when
+	the whole elastic energy rescales strongly with thickness. */
+	const double initialGradientNorm =
+		gsl_blas_dnrm2(optimizer->gradient);
+
+	const double relativeGradientTolerance = 1e-5;
+	const double absoluteGradientFloor = 1e-12;
+
+	const double gradientTolerance =
+		(relativeGradientTolerance * initialGradientNorm > absoluteGradientFloor)
+		? relativeGradientTolerance * initialGradientNorm
+		: absoluteGradientFloor;
+
+	std::cout << "Initial gradient norm = "
+			<< initialGradientNorm << std::endl;
+
+	std::cout << "Gradient stopping tolerance = "
+			<< gradientTolerance << std::endl;
 	
 
 
@@ -600,10 +619,22 @@ int main() {
 		{
 			if (((ThicknessAdjust == 1.0) && (MetricAdjust == 1.0)) || ((5.0 * iter / NumberOfLoops) > 1.0)) /*Allow exit only after 1/5 of maximum number of iterations (if adjusted)*/
 			{
-				// std::cout << "Exit minimizer with status " << status << std::endl;
-				std::cout << "Exit minimizer with status " << status
-				<< " (" << gsl_strerror(status) << ")\n";
+				double exitGradientNorm =
+						gsl_blas_dnrm2(optimizer->gradient);
 
+				double exitRelativeGradient =
+						(initialGradientNorm > 0.0)
+						? exitGradientNorm / initialGradientNorm
+						: exitGradientNorm;
+
+				std::cout
+						<< "Exit minimizer with status " << status
+						<< " (" << gsl_strerror(status) << ")"
+						<< ", gradient norm = "
+						<< exitGradientNorm
+						<< ", relative gradient = "
+						<< exitRelativeGradient
+						<< "\n";
 				break;
 			}
 			
@@ -617,13 +648,26 @@ int main() {
 		
 
 
-		/* check the size of the gradient */
-		status = gsl_multimin_test_gradient(optimizer->gradient, 1e-6);
-		if (status == GSL_SUCCESS)
+		/* Check convergence using the gradient relative to its initial size. */
+		double currentGradientNorm =
+			gsl_blas_dnrm2(optimizer->gradient);
+
+		double relativeGradientNorm =
+			(initialGradientNorm > 0.0)
+			? currentGradientNorm / initialGradientNorm
+			: currentGradientNorm;
+
+		if (currentGradientNorm <= gradientTolerance)
 		{
-			if (((ThicknessAdjust == 1.0) && (MetricAdjust == 1.0)) ||((5.0 * iter / NumberOfLoops) > 1.0)) /*Allow exit only after 1/5 of maximum number of iterations (if adjusted)*/
+			if (((ThicknessAdjust == 1.0) && (MetricAdjust == 1.0)) ||
+				((5.0 * iter / NumberOfLoops) > 1.0))
 			{
-				std::cout << "Minimum found" << std::endl;
+				std::cout
+					<< "Minimum found at iteration " << iter
+					<< ": gradient norm = " << currentGradientNorm
+					<< ", relative gradient = " << relativeGradientNorm
+					<< std::endl;
+
 				break;
 			}
 		}
@@ -671,6 +715,10 @@ int main() {
 				<< " bend = " << lattice.bendingEnergy()
 				 << " c = " << lattice.thirdFundamentalEnergy()
 				<< " conn = " << lattice.connectionEnergy()
+				<< std::endl;
+			std::cout
+				<< " gradient norm = " << currentGradientNorm
+				<< " relative gradient = " << relativeGradientNorm
 				<< std::endl;
 			lattice.DumpStateTextFormat(&nodeOutputFileHandle, &faceOutputFileHandle, ++print_counter);
 			lattice.DumpFormsTextFormat(&EFGLMNOutputFileHandle);
