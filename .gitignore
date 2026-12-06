@@ -1,10 +1,32 @@
-RunShell
+# Compiled simulation executables
+/RunShell
+/RunShell_bfgs
+/RunShell_coarse
+/RunShell_preconditioned
+/RunShell_adaptive
+/RunShell_armijo
+/RunShell_basin
+/RunShell_gradtest
+/RunShell_hessian
+/RunShell_linesearch
+/RunShell_newton
+
+# Compiled objects and build products
+*.o
+*.dylib
+*.so
+*.dSYM/
+build/
+
+# Generated simulation results
+/*_output/
+/sign_selection_figures*/
+
+# Python-generated files
 __pycache__/
-baseline_output/
-cylinder_output/
-optimizer_output/
+*.pyc
+.ipynb_checkpoints/
+
+# Local editor and operating system files
 .DS_Store
-classical_ab_output/
-incompatible_ab_output/
-thickness_sweep_output/
-thin_cylinder_seed_output/
+.vscode/
