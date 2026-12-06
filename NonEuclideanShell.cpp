@@ -2151,6 +2151,287 @@ void NonEuclideanShell::getEnergyAndEnergyGradient(const gsl_vector *a_state,
 	}
 	*a_energy = energy();
 }
+
+/* ============================================================================== */
+/* Project a numerical gradient away from rigid-body zero modes.
+ *
+ * For a completely free shell the energy is invariant under:
+ *
+ *   r_i -> r_i + t
+ *
+ * and
+ *
+ *   r_i -> R r_i.
+ *
+ * Therefore the exact energy gradient must be orthogonal to the
+ * 3 translational and 3 rotational infinitesimal rigid motions.
+ *
+ * Finite-difference noise does not satisfy this exactly.  Those tiny
+ * components are especially harmful for quasi-Newton methods because
+ * the true Hessian has six exact zero modes.
+ *
+ * IMPORTANT:
+ * We apply this only when every node is completely free (fixed == -2).
+ * If there are fixed or slave nodes, nothing is changed.
+ */
+void NonEuclideanShell::projectRigidBodyModes(
+    const gsl_vector* a_state,
+    gsl_vector* a_gradient) const
+{
+    const int nNodes = m_nodes.length();
+
+    if (nNodes < 3)
+        return;
+
+    // ------------------------------------------------------------
+    // Rigid translations/rotations are genuine zero modes only
+    // when the whole mesh is free.
+    // ------------------------------------------------------------
+    for (int i = 0; i < nNodes; ++i)
+    {
+        if (m_nodes(i)->fixed() != -2)
+            return;
+    }
+
+    if ((int)a_state->size != 3 * nNodes)
+        return;
+
+    // ------------------------------------------------------------
+    // 1. Position centroid
+    // ------------------------------------------------------------
+    double cx = 0.0;
+    double cy = 0.0;
+    double cz = 0.0;
+
+    for (int i = 0; i < nNodes; ++i)
+    {
+        cx += gsl_vector_get(a_state, 3*i);
+        cy += gsl_vector_get(a_state, 3*i + 1);
+        cz += gsl_vector_get(a_state, 3*i + 2);
+    }
+
+    cx /= nNodes;
+    cy /= nNodes;
+    cz /= nNodes;
+
+    // ------------------------------------------------------------
+    // 2. Remove translational component.
+    //
+    // Translation basis:
+    //
+    //   (1,0,0), (0,1,0), (0,0,1)
+    //
+    // repeated at every node.
+    // ------------------------------------------------------------
+    double meanGx = 0.0;
+    double meanGy = 0.0;
+    double meanGz = 0.0;
+
+    for (int i = 0; i < nNodes; ++i)
+    {
+        meanGx += gsl_vector_get(a_gradient, 3*i);
+        meanGy += gsl_vector_get(a_gradient, 3*i + 1);
+        meanGz += gsl_vector_get(a_gradient, 3*i + 2);
+    }
+
+    meanGx /= nNodes;
+    meanGy /= nNodes;
+    meanGz /= nNodes;
+
+    for (int i = 0; i < nNodes; ++i)
+    {
+        gsl_vector_set(
+            a_gradient,
+            3*i,
+            gsl_vector_get(a_gradient, 3*i) - meanGx
+        );
+
+        gsl_vector_set(
+            a_gradient,
+            3*i + 1,
+            gsl_vector_get(a_gradient, 3*i + 1) - meanGy
+        );
+
+        gsl_vector_set(
+            a_gradient,
+            3*i + 2,
+            gsl_vector_get(a_gradient, 3*i + 2) - meanGz
+        );
+    }
+
+    // ------------------------------------------------------------
+    // 3. Build Gram matrix of the three rotational zero modes.
+    //
+    // Let
+    //
+    //     q_i = r_i - r_center.
+    //
+    // An infinitesimal rigid rotation omega gives
+    //
+    //     delta r_i = omega x q_i.
+    //
+    // The Gram matrix is therefore
+    //
+    //     I = Sum_i ( |q_i|^2 1 - q_i q_i^T ),
+    //
+    // which has the form of a moment-of-inertia tensor.
+    // ------------------------------------------------------------
+    double I[3][3] = {
+        {0.0, 0.0, 0.0},
+        {0.0, 0.0, 0.0},
+        {0.0, 0.0, 0.0}
+    };
+
+    // Right-hand side:
+    //
+    // b_a = < rotational mode a, gradient >
+    //
+    //     = Sum_i q_i x g_i.
+    //
+    double b[3] = {0.0, 0.0, 0.0};
+
+    for (int i = 0; i < nNodes; ++i)
+    {
+        const double x =
+            gsl_vector_get(a_state, 3*i) - cx;
+
+        const double y =
+            gsl_vector_get(a_state, 3*i + 1) - cy;
+
+        const double z =
+            gsl_vector_get(a_state, 3*i + 2) - cz;
+
+        const double gx =
+            gsl_vector_get(a_gradient, 3*i);
+
+        const double gy =
+            gsl_vector_get(a_gradient, 3*i + 1);
+
+        const double gz =
+            gsl_vector_get(a_gradient, 3*i + 2);
+
+        I[0][0] += y*y + z*z;
+        I[1][1] += x*x + z*z;
+        I[2][2] += x*x + y*y;
+
+        I[0][1] -= x*y;
+        I[1][0] -= x*y;
+
+        I[0][2] -= x*z;
+        I[2][0] -= x*z;
+
+        I[1][2] -= y*z;
+        I[2][1] -= y*z;
+
+        // q x g
+        b[0] += y*gz - z*gy;
+        b[1] += z*gx - x*gz;
+        b[2] += x*gy - y*gx;
+    }
+
+    // ------------------------------------------------------------
+    // 4. Solve
+    //
+    //       I omega = b
+    //
+    // using a small Gaussian elimination with pivoting.
+    // ------------------------------------------------------------
+    double A[3][4] = {
+        {I[0][0], I[0][1], I[0][2], b[0]},
+        {I[1][0], I[1][1], I[1][2], b[1]},
+        {I[2][0], I[2][1], I[2][2], b[2]}
+    };
+
+    for (int col = 0; col < 3; ++col)
+    {
+        int pivot = col;
+
+        for (int row = col + 1; row < 3; ++row)
+        {
+            if (fabs(A[row][col]) >
+                fabs(A[pivot][col]))
+            {
+                pivot = row;
+            }
+        }
+
+        // Degenerate geometry: translation projection is still valid,
+        // but do not attempt a poorly conditioned rotation projection.
+        if (fabs(A[pivot][col]) < 1.e-14)
+            return;
+
+        if (pivot != col)
+        {
+            for (int j = 0; j < 4; ++j)
+            {
+                double tmp = A[col][j];
+                A[col][j] = A[pivot][j];
+                A[pivot][j] = tmp;
+            }
+        }
+
+        const double pivotValue = A[col][col];
+
+        for (int j = col; j < 4; ++j)
+            A[col][j] /= pivotValue;
+
+        for (int row = 0; row < 3; ++row)
+        {
+            if (row == col)
+                continue;
+
+            const double factor = A[row][col];
+
+            for (int j = col; j < 4; ++j)
+                A[row][j] -= factor * A[col][j];
+        }
+    }
+
+    const double wx = A[0][3];
+    const double wy = A[1][3];
+    const double wz = A[2][3];
+
+    // ------------------------------------------------------------
+    // 5. Subtract the rotational component
+    //
+    //       omega x q_i
+    //
+    // from the gradient.
+    // ------------------------------------------------------------
+    for (int i = 0; i < nNodes; ++i)
+    {
+        const double x =
+            gsl_vector_get(a_state, 3*i) - cx;
+
+        const double y =
+            gsl_vector_get(a_state, 3*i + 1) - cy;
+
+        const double z =
+            gsl_vector_get(a_state, 3*i + 2) - cz;
+
+        const double rigidX = wy*z - wz*y;
+        const double rigidY = wz*x - wx*z;
+        const double rigidZ = wx*y - wy*x;
+
+        gsl_vector_set(
+            a_gradient,
+            3*i,
+            gsl_vector_get(a_gradient, 3*i) - rigidX
+        );
+
+        gsl_vector_set(
+            a_gradient,
+            3*i + 1,
+            gsl_vector_get(a_gradient, 3*i + 1) - rigidY
+        );
+
+        gsl_vector_set(
+            a_gradient,
+            3*i + 2,
+            gsl_vector_get(a_gradient, 3*i + 2) - rigidZ
+        );
+    }
+}
 /* ============================================================================== */
 /* Full finite-difference gradient of the complete shell energy.
  *
@@ -2201,6 +2482,12 @@ void NonEuclideanShell::getEnergyGradientFull(
 
     // Restore the actual shell to the requested state.
     setPositionVector(a_state);
+
+    // Remove numerical translation/rotation zero-mode components.
+    projectRigidBodyModes(
+        a_state,
+        a_gradient
+    );
 
     gsl_vector_free(work);
 }
@@ -2391,6 +2678,12 @@ void NonEuclideanShell::getEnergyGradientSparse(
     // Restore the shell itself.
     setPositionVector(a_state);
 
+    // Remove numerical translation/rotation zero-mode components.
+    projectRigidBodyModes(
+        a_state,
+        a_gradient
+    );
+
     gsl_vector_free(work);
 }
 
@@ -2517,3 +2810,10 @@ void NonEuclideanShell::testGradient()
     gsl_vector_free(gradFull);
 }
 
+/* ============================================================================== */
+/* Return the vector of shell faces. */
+
+const Vector<Face*>& NonEuclideanShell::getFaces() const
+{
+    return m_faces;
+}

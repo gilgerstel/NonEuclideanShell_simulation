@@ -430,6 +430,17 @@ class NonEuclideanShell
     void DumpStateTextFormat(TextFileHandle*, TextFileHandle*, int);
     void DumpFormsTextFormat(TextFileHandle*);
 
+	    /*
+     * Remove numerical components of an energy gradient along the
+     * six rigid-body zero modes: 3 translations + 3 rotations.
+     *
+     * This is applied only when every node is completely free.
+     * Therefore constrained problems are left untouched.
+     */
+    void projectRigidBodyModes(
+        const gsl_vector* a_state,
+        gsl_vector* a_gradient) const;
+
 private:
     Vector<Node*>                    m_nodes;
     Vector<Face*>                    m_faces;
